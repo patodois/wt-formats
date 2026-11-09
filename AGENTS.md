@@ -1,0 +1,56 @@
+# Agent guide
+
+wt-formats reads War Thunder's Dagor Engine resource formats for Rust game-asset tool developers.
+It supplies GRP, DXP, DDSx, DynModel and skeleton readers used by wt-unpack.
+
+## Toolchain and CI
+
+- Rust 1.90 minimum (`Cargo.toml` and CI's MSRV job).
+- Stable CI covers Linux, macOS and Windows with rustfmt and Clippy.
+- There are no default features; `png` enables RGBA/PNG texture conversion.
+- Exact normal CI commands:
+
+```sh
+cargo fmt --check
+cargo clippy --all-targets --all-features -- -D warnings
+cargo test --release --all-features
+cargo test --release --no-default-features
+```
+
+The MSRV job also runs `cargo test --release --all-features` with Rust 1.90.
+Tests compile the library and use synthetic inputs; optional real-install checks use `WT_GAME_DIR`.
+
+## Code map
+
+- `src/grp.rs`, `dxp.rs`, `ddsx.rs`: pack indexes and texture decoding.
+- `src/dynmodel.rs`, `geom_node_tree.rs`, `meshopt.rs`: models, skeletons and index codec.
+- `src/reader.rs`, `block.rs`, `unpack.rs`, `error.rs`: checked I/O and decompression.
+- `src/hostile.rs`: malformed counts and mutation tests.
+- `docs/FORMATS.md`, `ORACLE.md`, `oracle/`, `oracle-vromfs/`: evidence and optional comparisons.
+
+## Project rules
+
+- Preserve the documented provenance: this is not a clean-room rewrite of the earlier project readers.
+- Keep the Dagor Engine layout citations and meshoptimizer codec credit.
+- Check sizes/counts against input before allocations; malformed data must not panic.
+- `MAX_UNPACKED` caps one decoded block at 256 MiB; skeleton dumps are limited to 1 MiB.
+- Growing decoded buffers may reach twice the block cap; do not describe that cap as a process-memory bound.
+- RGBA/PNG conversion refuses more than 8192 x 8192 pixels and needs four bytes per pixel.
+- The external oracle is a regression comparison against earlier project code, not independent format validation.
+- The library reads caller-supplied bytes; it ships no game data and writes no files.
+
+## Public files
+
+- Never commit game files, extracted assets, renders, decompiled code or secrets.
+- The public-tree gate needs Python 3.9+ and Git; run it from the repository root:
+  `python3 tools/check_public_tree.py` (checks Git's index, including staged new files).
+- CI checks committed changes with `python3 tools/check_public_tree.py --range BASE..HEAD`.
+
+## Contributing, license and AI
+
+- Open an issue to discuss a problem or send a pull request with the change.
+- Before a pull request, run the applicable CI commands above and the public-tree gate.
+- License: MIT OR Apache-2.0, at your option; see `LICENSE-MIT` and `LICENSE-APACHE`.
+
+The code was written with AI coding agents (Anthropic's Claude and OpenAI's GPT models) under the maintainer's direction.
+AI-assisted contributions are welcome when their use is disclosed and the changes are reviewed.

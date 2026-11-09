@@ -1,6 +1,6 @@
 # wt-formats
 
-Readers for the Dagor Engine resource formats of [War Thunder](https://warthunder.com), written in Rust:
+wt-formats is a Rust library for game-asset tool developers that reads the Dagor Engine resource formats of [War Thunder](https://warthunder.com).
 
 - **GRP packs** (`*.grp`): the game's resources, found by name and class.
 - **DynModels and skeletons** inside them: the models of vehicles (LODs, rigid parts, skinned tracks, vertex
