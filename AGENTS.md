@@ -49,9 +49,10 @@ The README quotes the number of tests under "How it was checked": update it when
 - Keep the Dagor Engine layout citations and meshoptimizer codec credit.
 - Check sizes/counts against input before allocations; malformed data must not panic.
 - `MAX_UNPACKED` caps one decoded block at 256 MiB; skeleton dumps are limited to 1 MiB.
-- Growing decoded buffers may reach twice the block cap; do not describe that cap as a process-memory bound.
-- The buffers read from one vertex data section may take twice the block cap (`MAX_VERTEX_DATA` in `src/dynmodel.rs`);
-  count what a new buffer takes before allocating it.
+- Growing decoded buffers may reach twice the block cap, and the zstd decoder's window buffer four times; do not
+  describe that cap as a process-memory bound.
+- What is read from a model's vertex data can be many times the data (README, "Limits"). Do not add a limit that could
+  refuse a file read today without a survey of a game install that shows it is never reached.
 - RGBA/PNG conversion refuses more than 8192 x 8192 pixels and needs four bytes per pixel.
 - The external oracle is a regression comparison against earlier project code, not independent format validation.
 - The library reads caller-supplied bytes; it ships no game data and writes no files.

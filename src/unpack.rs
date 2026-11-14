@@ -100,19 +100,20 @@ fn zstd_window(packed: &[u8]) -> Option<u64> {
     Some(size)
 }
 
-/// A window that is accepted whatever the frame may hold: encoders that are fed a stream declare the window
-/// of their level without knowing how little will come, and 8 MiB is what zstd's default levels use.
+/// A window that is accepted whatever the frame may hold: 8 MiB is what zstd's default levels use.
 const ZSTD_SMALL_WINDOW: u64 = 8 << 20;
 
-/// The largest window of a zstd frame that is unpacked into `max` bytes or less. A frame cannot use more
-/// window than it has content, and the decoder holds a whole window of output (in a buffer of the next
-/// power of two) before the limit on the output can stop it: with a window of twice `max`, 17 KB of
-/// run-length blocks make an allocation of four times `max`.
+/// The largest window of a zstd frame that is unpacked into `max` bytes or less. Frames that are not
+/// compressed in one piece can have windows a good deal larger than their content, so twice `max` is
+/// accepted. What that costs: the decoder does not allocate the window from the header, but it holds a
+/// whole window of real output, in a ring buffer of the next power of two and one byte, before the limit
+/// on the output can stop it. With the largest window accepted that buffer is `4 * max + 1` bytes, which a
+/// few kilobytes of run-length blocks reach (1 GiB + 1 from 16.8 KB when `max` is [`MAX_UNPACKED`]).
 fn zstd_window_limit(max: usize) -> u64 {
-    (max as u64).max(ZSTD_SMALL_WINDOW)
+    (2 * max as u64).max(ZSTD_SMALL_WINDOW)
 }
 
-/// Refuses a zstd frame whose window is larger than `max` bytes of data can need, from its header alone.
+/// Refuses a zstd frame whose window is larger than is accepted for `max` bytes of data, from its header alone.
 fn check_zstd_window(packed: &[u8], max: usize) -> Result<()> {
     match zstd_window(packed) {
         Some(window) if window <= zstd_window_limit(max) => Ok(()),
@@ -252,19 +253,19 @@ mod tests {
 
     #[test]
     fn zstd_windows_are_limited_by_the_data() {
-        // 8 MiB whatever the data, then as much as the data, and never more than a block may unpack to
+        // 8 MiB whatever the data, then twice the data, and the data is never more than a block may unpack to
         assert_eq!(zstd_window_limit(0), 8 << 20);
-        assert_eq!(zstd_window_limit(8 << 20), 8 << 20);
-        assert_eq!(zstd_window_limit(100 << 20), 100 << 20);
+        assert_eq!(zstd_window_limit(4 << 20), 8 << 20);
+        assert_eq!(zstd_window_limit(100 << 20), 200 << 20);
         let header = |window_descriptor: u8| [0x28, 0xB5, 0x2F, 0xFD, 0x00, window_descriptor];
-        // Descriptors 0x68, 0x69, 0x90 and 0x91: 8 MiB, 9 MiB, 256 MiB and 288 MiB
+        // Descriptors 0x68, 0x69, 0x98 and 0x99: 8 MiB, 9 MiB, 512 MiB and 576 MiB
         assert!(check_zstd_window(&header(0x68), 0).is_ok());
-        assert!(check_zstd_window(&header(0x69), 0).is_err());
-        assert!(check_zstd_window(&header(0x69), 9 << 20).is_ok());
-        assert!(check_zstd_window(&header(0x90), MAX_UNPACKED).is_ok());
-        assert!(check_zstd_window(&header(0x91), MAX_UNPACKED).is_err());
+        assert!(check_zstd_window(&header(0x69), 4 << 20).is_err());
+        assert!(check_zstd_window(&header(0x69), 5 << 20).is_ok());
+        assert!(check_zstd_window(&header(0x98), MAX_UNPACKED).is_ok());
+        assert!(check_zstd_window(&header(0x99), MAX_UNPACKED).is_err());
         // The limit on the data is the cap, however much more the caller would take
-        assert!(zstd(&header(0x91), usize::MAX).unwrap_err().to_string().contains("window"));
+        assert!(zstd(&header(0x99), usize::MAX).unwrap_err().to_string().contains("window"));
         assert!(check_zstd_window(b"not a frame", MAX_UNPACKED).is_err());
     }
 

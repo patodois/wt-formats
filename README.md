@@ -62,7 +62,7 @@ those of War Thunder 2.59.0.80; [docs/FORMATS.md](docs/FORMATS.md#not-seen-in-th
 - **DynModels**: a model that carries its own materials (7); a resource of the class whose lods dump is too short for
   a position scale, which is not a vehicle model (157); vertex data packed with zlib or LZMA, and a vertex channel
   type that is not one of the eleven in FORMATS.md (none); skinned meshes with more than one variant, with a gap
-  after the variant, or in the old skin format (none); buffers that would take more than 512 MiB once read.
+  after the variant, or in the old skin format (none).
 - **Materials** are not in a model. Elements name them by number, and the numbers refer to the vehicle's
   `dynModelDesc.bin`, which this crate does not read. Of a skinned vertex, the first four bone influences are decoded.
 - **DXP packs and DDSx textures**: an entry that is only a label, a name without a texture
@@ -71,8 +71,8 @@ those of War Thunder 2.59.0.80; [docs/FORMATS.md](docs/FORMATS.md#not-seen-in-th
   and a volume (none).
 - **RGBA and PNG**: only the top mip (the first face or slice) is converted, from DXT1, DXT3, DXT5, ATI1, ATI2, BC7
   and the uncompressed formats A8R8G8B8, A8B8G8R8, L8, A8, R16F and A16B16G16R16F, up to 8192 by 8192 pixels.
-- **Packed data**: a block that unpacks to more than 256 MiB, and a zstd frame whose window is larger than the data
-  it may hold (see [Limits](#limits)).
+- **Packed data**: a block that unpacks to more than 256 MiB, and a zstd frame whose window is larger than twice the
+  data it may hold, or 8 MiB (see [Limits](#limits)).
 
 What is refused comes back as `Error::Unsupported` (packed data as `Error::Decompress`). A file that is cut or
 inconsistent is `Error::OutOfBounds` or `Error::Invalid`.
@@ -110,7 +110,7 @@ meshoptimizer's index codec (MIT, Arseny Kapoulkine) is the format of `src/mesho
 ## How it was checked
 
 - **Unit tests** on synthetic inputs (`cargo test --features png`): every layout is built by hand, including the
-  failure cases (76 tests with the `png` feature, 70 without, and the examples of this page and of the crate
+  failure cases (75 tests with the `png` feature, 69 without, and the examples of this page and of the crate
   documentation as doc tests).
 - **Hostile input tests** (`src/hostile.rs`): well-formed files with bytes changed, cut and replaced by extreme
   values, 20,000 per format by default (`WT_FORMATS_FUZZ_ITERATIONS` for more; 1,000,000 each were run, and with
@@ -145,11 +145,16 @@ cargo run --release --bin wt-formats-oracle -- fuzz "$GAME"       # mutated inpu
   unpack to more.
 - A small zstd or Oodle stream can still describe a large, repetitive texture or vertex buffer: for those the bound is
   the cap, and buffers may reach twice it while they grow.
-- What is read from a model's vertex data is larger than the data: every index becomes a `u32` (a packed one is a single
-  byte in the file), and any number of buffers may use one declaration. The buffers of one vertex data section
-  (vertices, indices, declarations) may together take twice the cap, 512 MiB, and a model that needs more is refused
-  before they are allocated. A model has two sections, one for its rigid parts and one for its skins. The largest
-  packed vertex block of the game unpacks to 31 MiB.
+- A zstd frame may declare a window of up to `max(8 MiB, twice the data it may hold)`. The decoder allocates nothing
+  for the header, but it keeps a whole window of real output, in a buffer of the next power of two, before the limit on
+  the data is seen. With the largest window accepted that buffer is four times the limit plus one byte: 1 GiB from a
+  frame of 16.8 KB when the limit is the cap (`src/hostile.rs` holds the same case at 16 MiB). No file of the game
+  uses zstd.
+- What is read from a model's vertex data is larger than the data, and nothing limits it but the data: every index
+  becomes a `u32` (a packed one is a single byte in the file, so four times), a buffer record of 32 bytes becomes 80,
+  and any number of buffers may use one declaration, each with its own copy (up to 1,512 bytes for a record, 48 times
+  on a 64-bit target). A vertex block at the cap can therefore take 1 GiB of indices, or more in declarations. The
+  largest packed vertex block of the game unpacks to 31 MiB.
 - These are bounds on single blocks and buffers, not on the memory of a process.
 - A skinned mesh's palettes are copied per material, and the copies together may not take more bytes than the dump they
   come from. No model of War Thunder 2.59.0.80 has a palette slot at all (30,690 skinned materials, 0 slots).
@@ -159,8 +164,7 @@ cargo run --release --bin wt-formats-oracle -- fuzz "$GAME"       # mutated inpu
 Dependencies are pure Rust: the Oodle-family decoder is
 [`lztans`](https://github.com/patodois/lztans) (clean-room, MIT OR Apache-2.0), the block decoders [`bcn-decode`](https://github.com/patodois/bcn-decode) (written from the public specifications)
 and zstd is [`ruzstd`](https://crates.io/crates/ruzstd) (only the first frame is read, and a frame whose window is larger
-than `max(8 MiB, the data it may hold)` is refused before it is decoded: the decoder keeps a window of output before it
-hands any out). Both say they do not panic on
+than `max(8 MiB, twice the data it may hold)` is refused before it is decoded). Both say they do not panic on
 malformed input (and the tests here check it), so nothing depends on `panic = "unwind"`.
 
 ## Features
