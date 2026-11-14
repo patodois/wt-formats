@@ -75,8 +75,10 @@ section with other than one variant or with a gap (see [FORMATS.md](FORMATS.md#n
 
 wt-unpack does **not** use wt_blk's vromfs or BLK code: it has its own (`src/vromfs.rs`, `src/blk.rs`), written from
 the Dagor sources. They are not in this crate. Here wt_blk's vromfs and BLK code is upstream's own, so this
-comparison is between two independent readers. As the same method applies, `oracle-vromfs/` (a separate program that
-depends on the wt-unpack checkout next to this repository) compares them with wt_blk on every vromfs of the install.
+comparison is between two independent readers. As the same method applies, `oracle-vromfs/` compares them with wt_blk
+on every vromfs of the install. It is a separate program that depends on a checkout of wt-unpack in a directory named
+`wt-unpack-publish` next to this repository, so it does not build from a clone of this repository alone, and CI
+does not build it.
 
 | Compared | Result |
 |---|---|
@@ -99,6 +101,7 @@ cd oracle && cargo build --release
 ./target/release/wt-formats-oracle grp "$GAME" --threads 3
 ./target/release/wt-formats-oracle dxp "$GAME" --threads 3        # 20 minutes
 ./target/release/wt-formats-oracle fuzz "$GAME" --iterations 400000
+# needs wt-unpack checked out as ../wt-unpack-publish (next to this repository)
 cd ../oracle-vromfs && cargo build --release && ./target/release/wt-unpack-vromfs-oracle "$GAME"
 ```
 

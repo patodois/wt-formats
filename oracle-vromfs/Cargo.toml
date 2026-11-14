@@ -5,8 +5,21 @@ edition = "2021"
 publish = false
 description = "Compares the vromfs and BLK readers of wt-unpack with wt_blk on a War Thunder install (an extra check: wt-formats does not contain them)"
 
+# This program does NOT build from a clone of this repository alone, and CI does not build it.
+#
+# What it is for: wt-unpack has its own vromfs and BLK readers, which are not part of wt-formats. This compares
+# them with wt_blk on every vromfs archive of a War Thunder install (docs/ORACLE.md, "Extra").
+#
+# What it needs:
+#   - a checkout of wt-unpack (https://github.com/patodois/wt-unpack) in a directory named `wt-unpack-publish`
+#     next to the directory of this repository: the path below is relative to oracle-vromfs/, so it points
+#     outside the repository;
+#   - network access, for the wt_blk fork below and the crates;
+#   - a War Thunder install to run on.
+#
+# It is a workspace of its own (the `[workspace]` table below), so no command run at the root of the repository
+# builds or tests it, and neither do the CI jobs.
 [dependencies]
-# The checkout of wt-unpack next to this repository
 wt-unpack = { path = "../../wt-unpack-publish" }
 wt_blk = { git = "https://github.com/patodois/wt_blk", rev = "498c996d30e95eac334d33bb7cdcc9ff88e16799" }
 memmap2 = "0.9"

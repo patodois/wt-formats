@@ -13,7 +13,8 @@ exclude = ["oracle/", "target/"]
 
 [workspace]
 # The oracle (oracle/) compares this crate with the earlier readers of the project on a game install; it is not
-# part of the crate.
+# part of the crate. oracle-vromfs/ is separate in the same way through its own `[workspace]` table, and depends
+# on a checkout of wt-unpack outside this repository (see its Cargo.toml). CI builds neither.
 exclude = ["oracle"]
 
 [dependencies]

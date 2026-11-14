@@ -30,6 +30,19 @@ The README quotes the number of tests under "How it was checked": update it when
 - `src/hostile.rs`: malformed counts and mutation tests.
 - `docs/FORMATS.md`, `ORACLE.md`, `oracle/`, `oracle-vromfs/`: evidence and optional comparisons.
 
+## Oracle programs
+
+- `oracle/` and `oracle-vromfs/` are Cargo workspaces of their own. None of the CI commands above builds or tests
+  them, so a change to the crate's public API can break them unseen: build `oracle/` by hand after such a change
+  (`cd oracle && cargo build --release -j 4`). Both download the `patodois/wt_blk` fork and run on a War Thunder
+  install.
+- `oracle/` compares this crate with the project's earlier readers and builds from a clone of this repository.
+- `oracle-vromfs/` does **not** build from a clone alone. It compares wt-unpack's own vromfs and BLK readers, which
+  are not in this crate, with wt_blk, and its `Cargo.toml` depends on a checkout of
+  [wt-unpack](https://github.com/patodois/wt-unpack) at `../wt-unpack-publish`, a directory of that name next to this
+  repository. Leave it alone unless that checkout is there; do not delete it or point it at another path.
+- `oracle/survey/*.py` are the scripts behind the counts in `docs/FORMATS.md`; they read a game install directly.
+
 ## Project rules
 
 - Preserve the documented provenance: this is not a clean-room rewrite of the earlier project readers.
