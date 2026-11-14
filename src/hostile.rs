@@ -455,3 +455,15 @@ fn a_zstd_window_is_no_larger_than_the_data_it_may_hold() {
     assert_eq!(r.map(|out| (out.len(), out[0], out[max - 1])), Ok((max, 0xAA, 0xAA)));
     assert!(largest <= 2 * max + 1, "{largest}");
 }
+
+/// Every index becomes a `u32`, so indices packed into 128 MiB would take 512 MiB: more than the buffers
+/// of a model may, and refused before anything is allocated for them.
+#[test]
+fn indices_cannot_take_more_than_twice_the_cap() {
+    use crate::dynmodel::tests::{buffers, more_indices_than_a_model_may_hold};
+    let (data, payload_at) = more_indices_than_a_model_may_hold();
+    assert!(data.len() < crate::MAX_UNPACKED);
+    let (r, largest) = probed(|| buffers(&data, payload_at));
+    assert!(matches!(r, Err(crate::Error::Unsupported(_))), "{:?}", r.map(|b| b.iter().map(|b| b.indices.len()).collect::<Vec<_>>()));
+    assert!(largest < 1 << 16, "{largest}");
+}

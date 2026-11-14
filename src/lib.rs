@@ -6,7 +6,10 @@
 //! - [`meshopt`]: the packed index buffers of models.
 //!
 //! The crate reads bytes you give it and never touches the game. It does not panic on malformed input,
-//! and what it allocates is bounded by the input, up to a cap (a block never unpacks to more than [`MAX_UNPACKED`] bytes).
+//! and what it allocates is bounded: a count or size is checked against the bytes behind it before it sizes
+//! anything, a packed block never unpacks to more than [`MAX_UNPACKED`] bytes, and the buffers read from a
+//! model's vertex data take at most twice that. These bound single blocks and buffers, not the memory of a
+//! process.
 //! The layouts are written down in `docs/FORMATS.md` of the repository, with the evidence for each.
 //!
 //! ```no_run

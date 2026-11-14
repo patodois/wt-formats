@@ -68,6 +68,13 @@ const WEIGHTS_TEXCOORD: u16 = FIRST_EXTRA_TEXCOORD + 1;
 const SKIN_CONSTANTS_LIMIT: u32 = 4096;
 /// Set in the size of a skinned mesh that is stored in the current format.
 const SKIN_CURRENT_FORMAT: usize = 0x4000_0000;
+/// The most bytes the buffers read from one vertex data section may take: their vertices, their indices
+/// as `u32` and their declarations, twice what a block may unpack to. What is read is larger than what is
+/// stored (a packed index is one byte in the file and four in memory, and any number of buffers may use one
+/// declaration), so the size of the block does not bound it. The largest packed vertex block of War
+/// Thunder 2.59.0.80 unpacks to 32,211,452 bytes (docs/FORMATS.md): were it nothing but one-byte indices,
+/// it would take a quarter of this.
+const MAX_VERTEX_DATA: usize = 2 * unpack::MAX_UNPACKED;
 
 fn invalid(what: impl Into<String>) -> Error {
     Error::invalid(what)
@@ -287,11 +294,26 @@ fn read_vertex_data(r: &mut Reader, word: u32) -> Result<Vec<VData>> {
 /// The buffers described by the header at the start of `data`, whose vertex and index bytes start at
 /// `payload_at`.
 fn read_buffers(data: &[u8], payload_at: usize) -> Result<Vec<VData>> {
+    read_buffers_within(data, payload_at, MAX_VERTEX_DATA)
+}
+
+/// [`read_buffers`] for buffers that together take at most `budget` bytes (see [`MAX_VERTEX_DATA`]). Every
+/// allocation is counted before it is made.
+fn read_buffers_within(data: &[u8], payload_at: usize, budget: usize) -> Result<Vec<VData>> {
+    let mut left = budget;
+    let mut count_bytes = |items: usize, size: usize| -> Result<()> {
+        left = items
+            .checked_mul(size)
+            .and_then(|bytes| left.checked_sub(bytes))
+            .ok_or_else(|| Error::unsupported(format!("vertex data whose buffers take more than {budget} bytes once read")))?;
+        Ok(())
+    };
     let mut h = Reader::new(data);
     h.skip(16)?; // a material table, empty when the materials are in dynModelDesc.bin
     let (table_at, count) = (h.size()?, h.size()?);
     check_table(data, table_at, count, 32)?;
     let mut payload = Reader::at(data, payload_at)?;
+    count_bytes(count, size_of::<VData>())?;
     let mut buffers = Vec::with_capacity(count);
     for i in 0..count {
         let mut e = Reader::at(data, table_at + i * 32)?;
@@ -304,6 +326,7 @@ fn read_buffers(data: &[u8], payload_at: usize) -> Result<Vec<VData>> {
         let index_count = (w2 & 0x0FFF_FFFF) as usize / if wide { 4 } else { 2 };
 
         check_table(data, decl_at, decl_count, 12)?;
+        count_bytes(decl_count, size_of::<Channel>())?;
         let mut channels = Vec::with_capacity(decl_count);
         let mut d = Reader::at(data, decl_at)?;
         let mut offset = 0;
@@ -319,8 +342,11 @@ fn read_buffers(data: &[u8], payload_at: usize) -> Result<Vec<VData>> {
             return Err(invalid(format!("the vertex declaration covers {offset} of {stride} bytes")));
         }
 
-        let vertices = payload.take(vertex_count.saturating_mul(stride))?.to_vec();
+        let vertices = payload.take(vertex_count.saturating_mul(stride))?;
         let raw = payload.take(index_bytes(w1, w2, flags))?;
+        count_bytes(vertices.len(), 1)?;
+        count_bytes(index_count, size_of::<u32>())?;
+        let vertices = vertices.to_vec();
         let indices = if flags & INDEX_PACKED != 0 {
             decode_index_sequence(raw, index_count, wide)?
         } else if wide {
@@ -1011,6 +1037,85 @@ pub(crate) mod tests {
         set32(&mut vd, 24, u32::MAX);
         set32(&mut vd, 28, 255);
         assert!(read_buffers(&vd, 56).is_err());
+    }
+
+    /// Vertex data of `buffers` buffers without vertices that all use one declaration of 63 `E3DCOLOR`
+    /// channels (a stride of 252 bytes)
+    fn shared_declaration(buffers: usize) -> Vec<u8> {
+        let mut data = vec![0u8; 16];
+        let decl_at = 24 + 32 * buffers;
+        put32(&mut data, &[24, buffers as u32]);
+        for _ in 0..buffers {
+            put32(&mut data, &[0, 252, 0, 0, decl_at as u32, 63, 0, 0]);
+        }
+        for index in 0..63u16 {
+            put32(&mut data, &[E3DCOLOR << 16, TEXCOORD]);
+            data.extend_from_slice(&index.to_le_bytes());
+            data.extend_from_slice(&[0, 0]);
+        }
+        data
+    }
+
+    /// The bytes these buffers hold: what `MAX_VERTEX_DATA` limits
+    fn built(buffers: &[VData]) -> usize {
+        let of = |b: &VData| b.vertices.capacity() + 4 * b.indices.capacity() + size_of::<Channel>() * b.channels.capacity();
+        size_of_val(buffers) + buffers.iter().map(of).sum::<usize>()
+    }
+
+    #[test]
+    fn what_the_buffers_take_is_counted_before_it_is_allocated() {
+        // The triangle: a buffer record, three channels, 48 bytes of vertices and three indices as u32
+        let (header, payload) = vertex_data(&[]);
+        let all = [&header[..], &payload].concat();
+        let cost = size_of::<VData>() + 3 * size_of::<Channel>() + 48 + 3 * 4;
+        assert_eq!(built(&read_buffers_within(&all, header.len(), cost).unwrap()), cost);
+        assert!(matches!(read_buffers_within(&all, header.len(), cost - 1), Err(Error::Unsupported(_))));
+
+        // 1,000 buffers on one declaration: 33 KB of vertex data that take 48 times as much once read
+        let data = shared_declaration(1000);
+        let cost = 1000 * (size_of::<VData>() + 63 * size_of::<Channel>());
+        assert!(cost > 40 * data.len());
+        assert_eq!(built(&read_buffers_within(&data, data.len(), cost).unwrap()), cost);
+        assert!(read_buffers_within(&data, data.len(), cost - 1).is_err());
+        assert!(read_buffers_within(&data, data.len(), cost / 2).is_err());
+
+        // Packed indices: 100,000 one-byte indices (all 0) are 400,000 bytes of u32
+        let count = 100_000usize;
+        let stream = count + 5;
+        let mut data = vec![0u8; 16];
+        put32(&mut data, &[24, 1, 0, (stream as u32) << 8, 2 * count as u32, INDEX_PACKED | INDEX_16, 0, 0, 0, 0]);
+        data.push(0xD1);
+        data.resize(56 + stream, 0);
+        let cost = size_of::<VData>() + 4 * count;
+        assert_eq!(read_buffers_within(&data, 56, cost).unwrap()[0].indices.len(), count);
+        assert!(read_buffers_within(&data, 56, cost - 1).is_err());
+    }
+
+    /// Vertex data of 128 MiB that is two buffers of packed indices, 1,000 and 134,217,727 of them (as
+    /// many as a buffer record can say): as `u32` they would take 4,156 bytes more than `MAX_VERTEX_DATA`.
+    /// The bytes are zeros that are never touched when the data is refused
+    pub(crate) fn more_indices_than_a_model_may_hold() -> (Vec<u8>, usize) {
+        let counts = [1000usize, 0x0FFF_FFFE / 2];
+        let payload_at = 24 + 2 * 32;
+        let mut data = vec![0u8; payload_at + counts.iter().map(|c| c + 5).sum::<usize>()];
+        set32(&mut data, 16, 24);
+        set32(&mut data, 20, 2);
+        let mut stream_at = payload_at;
+        for (i, count) in counts.into_iter().enumerate() {
+            let stream = (count + 5) as u32;
+            let record = 24 + 32 * i;
+            set32(&mut data, record + 4, stream << 8);
+            set32(&mut data, record + 8, ((stream >> 24) << 28) | (2 * count as u32));
+            set32(&mut data, record + 12, INDEX_PACKED | INDEX_16);
+            data[stream_at] = 0xD1;
+            stream_at += count + 5;
+        }
+        (data, payload_at)
+    }
+
+    /// `read_buffers`, for the tests of other modules
+    pub(crate) fn buffers(data: &[u8], payload_at: usize) -> Result<Vec<VData>> {
+        read_buffers(data, payload_at)
     }
 
     #[test]
