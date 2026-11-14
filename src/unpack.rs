@@ -6,8 +6,9 @@
 
 //! Unpacking with sizes that come from file headers, which may lie.
 //!
-//! None of these functions allocates the size a header claims before the stream has shown that it can
-//! produce that much: output grows as data comes out, and nothing ever grows past [`MAX_UNPACKED`].
+//! None of these functions allocates the size a header claims unless the packed bytes account for it or
+//! the stream has shown that it can produce that much: output grows as data comes out, and nothing ever
+//! grows past [`MAX_UNPACKED`].
 
 use std::io::Read;
 
@@ -20,8 +21,17 @@ pub const MAX_UNPACKED: usize = 256 << 20;
 /// Oodle's blocks start every 256 KiB of output, so a stream decoded into a buffer that ends on a
 /// block boundary yields the same bytes as the start of the full decode.
 const OODLE_BLOCK: usize = 0x4_0000;
-/// How much output the first attempt at an Oodle stream has room for.
+/// How much output the first attempt at an Oodle stream always has room for.
 const OODLE_FIRST_TRY: usize = 16 * OODLE_BLOCK;
+/// How much output the first attempt has room for per packed byte: a stream that unpacks to no more than
+/// this many times its own size is decoded once.
+const OODLE_FIRST_TRY_PER_BYTE: usize = 8;
+
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread ran the Oodle decoder, and for how many bytes of output in all
+    static OODLE_RUNS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
 
 fn too_big(size: usize) -> Error {
     Error::Decompress(format!("{size} bytes is more than the {MAX_UNPACKED} a block may unpack to"))
@@ -29,16 +39,29 @@ fn too_big(size: usize) -> Error {
 
 /// Unpacks an Oodle stream to exactly `size` bytes.
 ///
-/// Oodle's decoder needs its whole output buffer up front, so a header's `size` is not trusted: the
-/// stream is first decoded into a small buffer, and the buffer doubles only while the stream keeps
-/// producing output, so a stream that is short or broken fails before the claimed size is allocated.
+/// Oodle's decoder needs its whole output buffer up front, and a header's `size` is not trusted with
+/// that. The first buffer is no larger than the packed bytes can account for (eight times their
+/// number, or 4 MiB), which is the whole output for a stream that packs no better than that, so such a
+/// stream is decoded once. A stream that claims more is first decoded into that buffer, and the buffer
+/// doubles only while the stream keeps producing output, so one that is short or broken fails before the
+/// claimed size is allocated. The decoder cannot go on from where it stopped: every larger buffer is
+/// decoded from the start.
 pub(crate) fn oodle(packed: &[u8], size: usize) -> Result<Vec<u8>> {
+    // In whole blocks, as a prefix of the output has to be
+    let per_byte = packed.len().saturating_mul(OODLE_FIRST_TRY_PER_BYTE) / OODLE_BLOCK * OODLE_BLOCK;
+    oodle_from(packed, size, OODLE_FIRST_TRY.max(per_byte))
+}
+
+/// [`oodle`] with a first buffer of `first` bytes, a multiple of [`OODLE_BLOCK`].
+fn oodle_from(packed: &[u8], size: usize, first: usize) -> Result<Vec<u8>> {
     if size > MAX_UNPACKED {
         return Err(too_big(size));
     }
-    let mut room = size.min(OODLE_FIRST_TRY);
+    let mut room = size.min(first);
     loop {
         let mut out = vec![0u8; room];
+        #[cfg(test)]
+        OODLE_RUNS.with(|runs| runs.set((runs.get().0 + 1, runs.get().1 + room)));
         // lztans fills the whole buffer or fails; it does not panic on malformed input
         lztans::decode(packed, &mut out).map_err(|e| Error::Decompress(format!("Oodle: {e:?}")))?;
         if room == size {
@@ -136,19 +159,61 @@ mod tests {
 
     #[test]
     fn oodle_output_grows_with_the_stream() {
-        // 20 blocks: tried as 16 blocks, then in full
+        // 20 blocks and a bit: decoded in full at once, or from a first buffer of 16 blocks, or of one
         let data: Vec<u8> = (0..20 * OODLE_BLOCK + 100).map(|i| (i / 7) as u8).collect();
         let packed = stored(&data);
         assert_eq!(oodle(&packed, data.len()).unwrap(), data);
         assert_eq!(oodle(&packed, 3).unwrap(), data[..3]);
-        // A stream that stops after 17 blocks while the header says 40 fails
+        for (first, runs, blocks) in [(16, 2, 16 + 20), (1, 6, 1 + 2 + 4 + 8 + 16 + 20), (32, 1, 20)] {
+            let (out, ran, bytes) = counted(|| oodle_from(&packed, data.len(), first * OODLE_BLOCK));
+            assert!(out.unwrap() == data, "a first buffer of {first} blocks");
+            assert_eq!((ran, bytes), (runs, blocks * OODLE_BLOCK + 100), "a first buffer of {first} blocks");
+        }
+        // A stream that stops after 17 blocks while the header says 40 fails: at once in a buffer its 4.25 MiB
+        // account for, and from a first buffer of 16 blocks in one of 32, not of the 40 its header claims
         let short = &packed[..17 * (OODLE_BLOCK + 2)];
-        assert!(oodle(short, 40 * OODLE_BLOCK).is_err());
+        let (out, ran, bytes) = counted(|| oodle(short, 40 * OODLE_BLOCK));
+        assert!(out.is_err());
+        assert_eq!((ran, bytes), (1, 40 * OODLE_BLOCK));
+        let (out, ran, bytes) = counted(|| oodle_from(short, 40 * OODLE_BLOCK, 16 * OODLE_BLOCK));
+        assert!(out.is_err());
+        assert_eq!((ran, bytes), (2, (16 + 32) * OODLE_BLOCK));
         assert!(oodle(&[0x4C, 0x06, 0, 0, 0, 0], OODLE_BLOCK + 1).is_err());
         assert!(oodle(&[0x8C, 0x06, 0, 0, 0, 0], usize::MAX).is_err());
         assert!(oodle(&[], 1).is_err());
         // A stored block of one byte is a whole, valid stream
         assert_eq!(oodle(&[0x4C, 0x06, 0x41], 1).unwrap(), [0x41]);
+    }
+
+    #[test]
+    fn the_first_oodle_buffer_is_what_the_packed_bytes_account_for() {
+        // Six bytes that claim the most a block may unpack to: 4 MiB are tried, and nothing after they fail
+        let (out, ran, bytes) = counted(|| oodle(&[0x8C, 0x06, 0, 0, 0, 0], MAX_UNPACKED));
+        assert!(out.is_err());
+        assert_eq!((ran, bytes), (1, OODLE_FIRST_TRY));
+        // A megabyte that claims the same: eight times its size, in whole blocks
+        let garbage = vec![0x8Cu8; (1 << 20) + 5];
+        let (out, ran, bytes) = counted(|| oodle(&garbage, MAX_UNPACKED));
+        assert!(out.is_err());
+        assert_eq!((ran, bytes), (1, 8 << 20));
+    }
+
+    /// What `f` returns, how many times it ran the Oodle decoder and for how many bytes of output in all
+    fn counted<T>(f: impl FnOnce() -> T) -> (T, usize, usize) {
+        OODLE_RUNS.with(|runs| runs.set((0, 0)));
+        let out = f();
+        let (runs, bytes) = OODLE_RUNS.with(|runs| runs.get());
+        (out, runs, bytes)
+    }
+
+    #[test]
+    fn an_oodle_stream_is_decoded_once() {
+        // 40 blocks and a bit, 10 MiB: more than the 4 MiB a first attempt always has room for
+        let data: Vec<u8> = (0..40 * OODLE_BLOCK + 7).map(|i| (i / 5) as u8).collect();
+        let packed = stored(&data);
+        let (out, runs, bytes) = counted(|| oodle(&packed, data.len()));
+        assert!(out.unwrap() == data);
+        assert_eq!((runs, bytes), (1, data.len()));
     }
 
     #[test]

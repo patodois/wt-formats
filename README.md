@@ -86,10 +86,12 @@ cargo run --release --bin wt-formats-oracle -- fuzz "$GAME"       # mutated inpu
 ## Limits
 
 - A count or size read from a file is checked against the bytes behind it before it sizes anything.
-- Packed data is unpacked as it comes. Oodle output grows only while the stream keeps producing it, zstd
-  and zlib are read as they come, and a block never unpacks to more than `MAX_UNPACKED` (256 MiB; the largest
-  texture in the game is 85 MiB, the largest model's vertex data 31 MiB) whatever its header claims. A skeleton's
-  dump is bounded by its own size field (at most 1 MiB), so a packed skeleton can never unpack to more.
+- Packed data is unpacked as it comes. An Oodle stream is decoded once into a buffer of its claimed size when that is
+  at most eight times its packed size (or 4 MiB); one that claims more starts there and gets a larger buffer only
+  while it keeps producing output. zstd and zlib are read as they come, and a block never unpacks to more than
+  `MAX_UNPACKED` (256 MiB; the largest texture in the game is 85 MiB, the largest model's vertex data 31 MiB) whatever
+  its header claims. A skeleton's dump is bounded by its own size field (at most 1 MiB), so a packed skeleton can never
+  unpack to more.
 - A small zstd or Oodle stream can still describe a large, repetitive texture or vertex buffer: for those the bound is
   the cap, and buffers may reach twice it while they grow.
 - What is read from a model's vertex data is larger than the data: every index becomes a `u32` (a packed one is a single

@@ -369,7 +369,8 @@ Flags: `0x0800` cubemap, `0x1000` volume, `0x2000` or `0x4000` only the top mip 
 - Stored (`flags >> 29 == 0`): the `mem_size` bytes are at the data offset of the pack's record.
 - Oodle (3): the data is an Oodle stream of `packed_size` bytes that unpacks to `mem_size` bytes. Oodle blocks start
   every 256 KiB of output, so a stream decoded into a buffer that ends on a block boundary gives the same bytes as
-  the start of the whole; the crate relies on that to decode in growing prefixes instead of trusting `mem_size`.
+  the start of the whole; when `mem_size` is more than the packed bytes account for (eight times their number, or
+  4 MiB), the crate relies on that to decode growing prefixes instead of trusting `mem_size`.
 - zstd (1): a zstd frame of `packed_size` bytes. No texture of the install uses it.
 - The unpacked data may be longer than the surfaces the header describes, and the extra bytes are dropped. In the
   install this happens in 39,683 textures, all with a generate-mips flag, and always by exactly 12 bytes after the
