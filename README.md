@@ -65,8 +65,10 @@ meshoptimizer's index codec (MIT, Arseny Kapoulkine) is the format of `src/mesho
   failure cases (61 tests with the `png` feature, 55 without).
 - **Hostile input tests** (`src/hostile.rs`): well-formed files with bytes changed, cut and replaced by extreme
   values, 20,000 per format by default (`WT_FORMATS_FUZZ_ITERATIONS` for more; 1,000,000 each were run, and with
-  `WT_GAME_DIR` set also mutations of real tank models and skeletons). Parsing must not panic and no single
-  allocation may exceed `16 * input + 4 MiB`.
+  `WT_GAME_DIR` set also mutations of real tank models and skeletons). Parsing must not panic, and no single
+  allocation may exceed `16 * input + 4 MiB` for the synthetic files (`64 * input + 64 MiB` for the mutations of real
+  resources). Packed data that unpacks to far more than its file can use has tests of its own, with a bound for each
+  case (8 MiB for a 256-byte skeleton whose block holds 64 MiB, the window a zstd frame is always allowed).
 - **The oracle** (`oracle/`, not part of the crate): parses every `.grp` and `.dxp.bin` of an install with this
   crate and with the pull requests' readers in the `patodois/wt_blk` fork, and compares everything, down to the bits of
   every float. This is a regression check against the project's own earlier code (the same decoder crates are

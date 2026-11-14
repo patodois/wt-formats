@@ -458,6 +458,14 @@ impl DynModel {
         let vdata = read_vertex_data(&mut r, vertex_word)?;
 
         let lods_dump = r.take(lods_dump_size)?;
+        // The position offset and scale are 12 bytes each at 0x28 and 0x38. The resources of this class
+        // whose lods dump ends before them (56 bytes in War Thunder 2.59.0.80) are not vehicle models
+        if lods_dump.len() < 0x44 {
+            return Err(Error::unsupported(format!(
+                "a lods dump of {} bytes, too short for a position scale: not a vehicle model",
+                lods_dump.len()
+            )));
+        }
         let vec3 = |at: usize| -> Result<[f32; 3]> {
             let mut c = Reader::at(lods_dump, at)?;
             Ok([c.f32()?, c.f32()?, c.f32()?])
@@ -510,24 +518,32 @@ impl DynModel {
     /// Decodes vertex `index` of `buffer`, one of this model's vertex buffers (rigid or skinned).
     pub fn vertex(&self, buffer: &VData, index: usize) -> Result<Vertex> {
         let v = vertex_bytes(buffer, index)?;
-        let i16_at = |o: usize| f32::from(i16::from_le_bytes([v[o], v[o + 1]]));
-        let f32_at = |o: usize| f32::from_le_bytes([v[o], v[o + 1], v[o + 2], v[o + 3]]);
+        let i16_at = |f: &[u8], o: usize| f32::from(i16::from_le_bytes([f[o], f[o + 1]]));
+        let f32_at = |f: &[u8], o: usize| f32::from_le_bytes([f[o], f[o + 1], f[o + 2], f[o + 3]]);
         let mut out = Vertex::default();
         for c in &buffer.channels {
-            let o = c.offset;
             match (c.usage, c.index, c.ty) {
                 (POSITION, _, SHORT4N) => {
+                    let f = channel_field::<6>(v, c)?;
                     for k in 0..3 {
-                        out.pos[k] = i16_at(o + 2 * k) / 32767.0 * self.pos_scale[k] + self.pos_offset[k];
+                        out.pos[k] = i16_at(f, 2 * k) / 32767.0 * self.pos_scale[k] + self.pos_offset[k];
                     }
                 }
-                (POSITION, _, FLOAT3 | FLOAT4) => out.pos = [f32_at(o), f32_at(o + 4), f32_at(o + 8)],
+                (POSITION, _, FLOAT3 | FLOAT4) => {
+                    out.pos = channel_field::<12>(v, c).map(|f| [f32_at(f, 0), f32_at(f, 4), f32_at(f, 8)])?
+                }
                 // E3DCOLOR is blue, green, red, alpha in memory; the normal is x = red, y = green, z = blue
-                (NORMAL, _, E3DCOLOR) => out.normal = [v[o + 2], v[o + 1], v[o]].map(|b| f32::from(b) / 127.5 - 1.0),
-                (TEXCOORD, 0, SHORT2) => out.uv = [i16_at(o), i16_at(o + 2)].map(|x| x * TEXCOORD_UNIT),
-                (TEXCOORD, 1, SHORT2) => out.uv1 = [i16_at(o), i16_at(o + 2)].map(|x| x * TEXCOORD_UNIT),
-                (TEXCOORD, 0, FLOAT2) => out.uv = [f32_at(o), f32_at(o + 4)],
-                (TEXCOORD, 1, FLOAT2) => out.uv1 = [f32_at(o), f32_at(o + 4)],
+                (NORMAL, _, E3DCOLOR) => {
+                    out.normal = channel_field::<3>(v, c).map(|f| [f[2], f[1], f[0]].map(|b| f32::from(b) / 127.5 - 1.0))?
+                }
+                (TEXCOORD, 0, SHORT2) => {
+                    out.uv = channel_field::<4>(v, c).map(|f| [i16_at(f, 0), i16_at(f, 2)].map(|x| x * TEXCOORD_UNIT))?
+                }
+                (TEXCOORD, 1, SHORT2) => {
+                    out.uv1 = channel_field::<4>(v, c).map(|f| [i16_at(f, 0), i16_at(f, 2)].map(|x| x * TEXCOORD_UNIT))?
+                }
+                (TEXCOORD, 0, FLOAT2) => out.uv = channel_field::<8>(v, c).map(|f| [f32_at(f, 0), f32_at(f, 4)])?,
+                (TEXCOORD, 1, FLOAT2) => out.uv1 = channel_field::<8>(v, c).map(|f| [f32_at(f, 0), f32_at(f, 4)])?,
                 _ => {}
             }
         }
@@ -538,17 +554,22 @@ impl DynModel {
     /// Vertices of buffers without bones have weights of 0.
     pub fn skin_weights(&self, buffer: &VData, index: usize) -> Result<SkinWeights> {
         let v = vertex_bytes(buffer, index)?;
-        let u16_at = |o: usize| u16::from_le_bytes([v[o], v[o + 1]]);
-        let f32_at = |o: usize| f32::from_le_bytes([v[o], v[o + 1], v[o + 2], v[o + 3]]);
+        let u16_at = |f: &[u8], o: usize| u16::from_le_bytes([f[o], f[o + 1]]);
+        let f32_at = |f: &[u8], o: usize| f32::from_le_bytes([f[o], f[o + 1], f[o + 2], f[o + 3]]);
         let mut out = SkinWeights::default();
         for c in buffer.channels.iter().filter(|c| c.usage == TEXCOORD) {
-            let o = c.offset;
             match (c.index, c.ty) {
                 // x, y, z, w of an E3DCOLOR are bytes 2, 1, 0, 3
-                (FIRST_EXTRA_TEXCOORD, E3DCOLOR) => out.joints = [v[o + 2], v[o + 1], v[o], v[o + 3]].map(u16::from),
-                (FIRST_EXTRA_TEXCOORD, SHORT4) => out.joints = [0, 1, 2, 3].map(|k| u16_at(o + 2 * k)),
-                (WEIGHTS_TEXCOORD, E3DCOLOR) => out.weights = [v[o + 2], v[o + 1], v[o], v[o + 3]].map(|b| f32::from(b) / 255.0),
-                (WEIGHTS_TEXCOORD, FLOAT4) => out.weights = [f32_at(o), f32_at(o + 4), f32_at(o + 8), f32_at(o + 12)],
+                (FIRST_EXTRA_TEXCOORD, E3DCOLOR) => {
+                    out.joints = channel_field::<4>(v, c).map(|f| [f[2], f[1], f[0], f[3]].map(u16::from))?
+                }
+                (FIRST_EXTRA_TEXCOORD, SHORT4) => out.joints = channel_field::<8>(v, c).map(|f| [0, 1, 2, 3].map(|k| u16_at(f, 2 * k)))?,
+                (WEIGHTS_TEXCOORD, E3DCOLOR) => {
+                    out.weights = channel_field::<4>(v, c).map(|f| [f[2], f[1], f[0], f[3]].map(|b| f32::from(b) / 255.0))?
+                }
+                (WEIGHTS_TEXCOORD, FLOAT4) => {
+                    out.weights = channel_field::<16>(v, c).map(|f| [f32_at(f, 0), f32_at(f, 4), f32_at(f, 8), f32_at(f, 12)])?
+                }
                 _ => {}
             }
         }
@@ -561,6 +582,17 @@ fn vertex_bytes(buffer: &VData, index: usize) -> Result<&[u8]> {
         .checked_mul(buffer.stride)
         .and_then(|start| buffer.vertices.get(start..start.checked_add(buffer.stride)?))
         .ok_or_else(|| invalid(format!("vertex {index} does not exist")))
+}
+
+/// The first `N` bytes of channel `c` in the vertex `v`: the ones that are decoded. A buffer this crate
+/// read always has them, since its declaration adds up to its stride; the fields of a [`VData`] are public,
+/// and one put together by hand may say anything.
+#[inline]
+fn channel_field<'a, const N: usize>(v: &'a [u8], c: &Channel) -> Result<&'a [u8; N]> {
+    let field = c.offset.checked_add(N).and_then(|end| v.get(c.offset..end));
+    field
+        .and_then(|f| f.try_into().ok())
+        .ok_or_else(|| invalid(format!("a channel at byte {} does not fit in a vertex of {} bytes", c.offset, v.len())))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -669,7 +701,7 @@ fn read_bones(dump: &[u8], node_name: &dyn Fn(usize) -> Result<String>) -> Resul
     let mut palette_bytes = dump.len();
     let mut materials = Vec::with_capacity(material_count);
     for i in 0..material_count {
-        let material = Reader::at(dump, materials_at + i * 8)?.size()?;
+        let material = Reader::at(dump, materials_at + i * 8)?.wide()?;
         let mut p = Reader::at(dump, palettes_at + i * 16)?;
         let (slots_at, slot_count) = (p.size()?, p.size()?);
         let mut slots = table_reader(dump, slots_at, slot_count, 2)?;
@@ -903,6 +935,29 @@ pub(crate) mod tests {
             ],
         };
         assert_eq!(m.skin_weights(&b, 0).unwrap(), SkinWeights { joints: [300, 301, 302, 303], weights: [0.25, 0.25, 0.5, 0.0] });
+    }
+
+    #[test]
+    fn a_vertex_of_a_buffer_built_by_hand_is_checked() {
+        let m = DynModel { vdata: vec![], skin_vdata: vec![], pos_offset: [0.0; 3], pos_scale: [1.0; 3], lods: vec![] };
+        let buffer = |stride, channels| VData { stride, vertices: vec![0; 64], indices: vec![], channels };
+        // A position of 12 bytes in a vertex of 4, a normal that starts where the vertex ends, and
+        // texture coordinates at an offset that does not fit in memory
+        for (ty, usage, offset) in [(FLOAT3, POSITION, 0), (SHORT4N, POSITION, 0), (E3DCOLOR, NORMAL, 4), (SHORT2, TEXCOORD, usize::MAX)] {
+            let b = buffer(4, vec![Channel { ty, usage, index: 0, offset }]);
+            assert!(matches!(m.vertex(&b, 0), Err(Error::Invalid(_))), "type {ty} at {offset}");
+        }
+        // The same for the bone slots and weights, and for a vertex of no bytes at all
+        for (ty, index, offset) in [(SHORT4, 4, 0), (E3DCOLOR, 4, 2), (FLOAT4, 5, 0), (E3DCOLOR, 5, usize::MAX - 1)] {
+            let b = buffer(4, vec![Channel { ty, usage: TEXCOORD, index, offset }]);
+            assert!(matches!(m.skin_weights(&b, 0), Err(Error::Invalid(_))), "type {ty} at {offset}");
+        }
+        let empty = buffer(0, vec![Channel { ty: E3DCOLOR, usage: NORMAL, index: 0, offset: 0 }]);
+        assert!(m.vertex(&empty, 7).is_err());
+        // A channel that is not decoded is not looked at, whatever its type and place
+        let b = buffer(4, vec![Channel { ty: 99, usage: COLOR, index: 0, offset: 1000 }]);
+        assert_eq!(m.vertex(&b, 0).unwrap(), Vertex::default());
+        assert_eq!(m.skin_weights(&b, 0).unwrap(), SkinWeights::default());
     }
 
     #[test]
@@ -1269,6 +1324,45 @@ pub(crate) mod tests {
         let d = shared_palette_dump(128, 4096);
         assert!(d.len() < 16 << 10);
         assert!(read_bones(&d, &node_name).is_err());
+    }
+
+    /// A skinned material's number is 64 bits wide, as the material of an element is: the two are compared
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn a_skinned_material_number_is_read_whole() {
+        let node_name = |_: usize| Ok(String::from("bone"));
+        let mut d = shared_palette_dump(1, 0);
+        let materials_at = 0x38 + 48 + 2;
+        d[materials_at..materials_at + 8].copy_from_slice(&0x0000_0001_0000_0005u64.to_le_bytes());
+        let (_, materials) = read_bones(&d, &node_name).unwrap();
+        assert_eq!(materials[0].material, 0x0000_0001_0000_0005);
+        // An element of that material finds its bones
+        let elems = mesh(&[(5, 0, 0, 0, 0)], 0);
+        let mut m = elems.clone();
+        m[0x28 + 8..0x28 + 16].copy_from_slice(&0x0000_0001_0000_0005u64.to_le_bytes());
+        let buffers = [VData { stride: 4, vertices: vec![0; 4], indices: vec![], channels: vec![] }];
+        let elem = read_mesh(&m, 0, &Checked::new(&buffers)).unwrap()[0];
+        let bone = Bone { node: "bone".into(), inverse_bind: [0.0; 16] };
+        let skin = Skin { node: "track".into(), elems: vec![elem], bones: vec![bone], materials };
+        assert!(skin.bone(elem.material, 0).is_some());
+    }
+
+    #[test]
+    fn a_lods_dump_too_short_for_a_position_scale_is_not_a_vehicle_model() {
+        // 56 bytes, as 157 resources of this class have in War Thunder 2.59.0.80: the scale would end at 0x44
+        let (header, payload) = vertex_data(&[]);
+        for size in [0usize, 56, 0x43] {
+            let mut res = Vec::new();
+            put32(&mut res, &[size as u32, u32::MAX, u32::MAX, 1, header.len() as u32]);
+            res.extend_from_slice(&header);
+            res.extend_from_slice(&payload);
+            res.extend_from_slice(&vec![0u8; size]);
+            assert!(matches!(DynModel::parse(&res), Err(Error::Unsupported(_))), "a lods dump of {size} bytes");
+            // A dump that is cut is another matter
+            if size > 0 {
+                assert!(matches!(DynModel::parse(&res[..res.len() - 1]), Err(Error::OutOfBounds { .. })));
+            }
+        }
     }
 
     /// The skinned meshes section for one LOD with one skin on node 1 ("track"): bones on nodes 0 and 2,

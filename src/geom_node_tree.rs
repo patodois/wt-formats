@@ -68,9 +68,9 @@ impl GeomNodeTree {
             n.skip(16)?; // the children: an offset and a count
             let parent_at = n.wide()?;
             let name_at = n.wide()?;
-            // The root's parent pointer is null, which reads as an offset of 0 like the pointer to the
-            // root itself. Every other node's parent must be an earlier node: a loop would make the
-            // walk up to the root never end
+            // The root has no parent, and its field is not an offset (the game's files hold 0xFFFFFFFF
+            // there): it is not looked at. Every other node's parent must be an earlier node: a loop
+            // would make the walk up to the root never end
             let parent = if i == 0 {
                 None
             } else if parent_at % NODE == 0 && parent_at / NODE < i {
@@ -127,6 +127,16 @@ pub(crate) mod tests {
         assert!(GeomNodeTree::parse(&tree(&[0, 1])).is_err());
         assert!(GeomNodeTree::parse(&tree(&[0, 2, 1])).is_err());
         assert!(GeomNodeTree::parse(&tree(&[0, 5])).is_err());
+    }
+
+    #[test]
+    fn the_parent_field_of_the_root_is_not_looked_at() {
+        // The game's files hold 0xFFFFFFFF there
+        let mut t = tree(&[0, 0]);
+        let at = 8 + 144;
+        t[at..at + 8].copy_from_slice(&0xFFFF_FFFFu64.to_le_bytes());
+        let parents: Vec<_> = GeomNodeTree::parse(&t).unwrap().nodes.iter().map(|n| n.parent).collect();
+        assert_eq!(parents, [None, Some(0)]);
     }
 
     #[test]

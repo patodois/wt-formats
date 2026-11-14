@@ -65,7 +65,7 @@ impl<'a> DxpPack<'a> {
         let (headers_at, header_count) = table(0x10)?;
         let (records_at, record_count) = table(0x20)?;
         if header_count != count || record_count != count {
-            return Err(Error::unsupported(format!(
+            return Err(Error::invalid(format!(
                 "tables of different lengths: {count} names, {header_count} headers, {record_count} records"
             )));
         }
@@ -91,7 +91,10 @@ impl<'a> DxpPack<'a> {
 
     /// Unpacks the texture at `index` of [`entries`](Self::entries).
     pub fn texture(&self, index: usize) -> Result<Texture> {
-        let entry = self.entries.get(index).ok_or(Error::OutOfBounds { at: index, len: self.entries.len() })?;
+        let entry = self
+            .entries
+            .get(index)
+            .ok_or_else(|| Error::invalid(format!("texture {index} does not exist: the pack has {}", self.entries.len())))?;
         let end = entry.offset.saturating_add(entry.size);
         let raw = self.file.get(entry.offset..end).ok_or(Error::OutOfBounds { at: end, len: self.file.len() })?;
         Texture::from_ddsx(entry.header, raw)
@@ -167,6 +170,46 @@ pub(crate) mod tests {
         assert_eq!(p.texture(1).unwrap().data, [2; 8]);
         assert!(p.texture(2).is_err());
         assert_eq!(DxpPack::parse(&pack(&[])).unwrap().entries.len(), 0);
+    }
+
+    #[test]
+    fn the_record_says_how_many_bytes_a_texture_has() {
+        // Real packs give every texture's size in its record; `pack` leaves it 0, which means the header's
+        let good = pack(&[("a", 7)]);
+        let header_at = FILE_HEADER + 0x30 + 8;
+        let size_at = header_at + 32 + 0x10;
+        let mut f = good.clone();
+        put(&mut f, size_at, 8);
+        assert_eq!(DxpPack::parse(&f).unwrap().texture(0).unwrap().data, [7; 8]);
+        // Fewer bytes than a stored texture needs
+        put(&mut f, size_at, 4);
+        assert!(DxpPack::parse(&f).unwrap().texture(0).is_err());
+        // A packed texture: the record and the header give the packed size
+        let packed = zstd::bulk::compress(&[9; 8], 0).unwrap();
+        let mut f = good[..good.len() - 8].to_vec();
+        f.extend_from_slice(&packed);
+        put(&mut f, header_at + 8, 0x2000_0000);
+        put(&mut f, header_at + 0x1C, packed.len() as u32);
+        put(&mut f, size_at, packed.len() as u32);
+        assert_eq!(DxpPack::parse(&f).unwrap().texture(0).unwrap().data, [9; 8]);
+        // A record that gives one byte less than the header: the data is cut
+        put(&mut f, size_at, packed.len() as u32 - 1);
+        assert!(DxpPack::parse(&f).unwrap().texture(0).is_err());
+    }
+
+    #[test]
+    fn errors_say_what_is_wrong() {
+        // A texture the pack does not have is not a byte past the end of the data
+        let file = pack(&[("a", 1), ("b", 2)]);
+        let p = DxpPack::parse(&file).unwrap();
+        match p.texture(5) {
+            Err(Error::Invalid(why)) => assert!(why.contains('5') && why.contains('2'), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        // Tables that disagree are a malformed pack, not a feature this crate lacks
+        let mut f = file.clone();
+        put(&mut f, FILE_HEADER + 0x10 + 4, 1);
+        assert!(matches!(DxpPack::parse(&f), Err(Error::Invalid(_))));
     }
 
     #[test]
