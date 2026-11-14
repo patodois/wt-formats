@@ -41,3 +41,8 @@ pub use unpack::MAX_UNPACKED;
 
 #[cfg(test)]
 mod hostile;
+
+/// The examples of the README, compiled as doc tests. The texture example needs the `png` feature.
+#[cfg(all(doctest, feature = "png"))]
+#[doc = include_str!("../README.md")]
+struct ReadmeExamples;

@@ -268,9 +268,10 @@ If any LOD's scene has skinned meshes, this section follows the last mesh dump:
 | four words and vertex data, as at the start of the model (the buffers of the skins) |
 | a zlib stream up to the end of the section |
 
-All 3,632 skinned models have `variants = 1` with the entry `(768, 0)`. The reader refuses anything else (see "Not
-seen in the data"). The zlib stream (`78 da`) holds, for each LOD, in order: `u32` node ids, one per skin; `u64`
-sizes, one per skin, with bit 30 set (`0x40000000`); and the skins' dumps, each of the size given.
+All 3,632 skinned models have `variants = 1` with the entry `(768, 0)`. The reader takes one variant with a gap of 0
+and a constants count of at most 4,096 (nothing is read with the count), and refuses anything else (see "Not seen in
+the data"). The zlib stream (`78 da`) holds, for each LOD, in order: `u32` node ids, one per skin; `u64` sizes, one
+per skin, with bit 30 set (`0x40000000`); and the skins' dumps, each of the size given.
 
 A skin dump (offsets from its start):
 
@@ -435,5 +436,6 @@ on synthetic data only, and the oracle (wt_blk) agrees with them only there.
 - Textures packed with zstd, zlib or 7-zip (none in the install).
 - Skinned meshes with more than one variant, or a variant with a gap: this crate refuses them (wt_blk reads
   them by skipping the gap and trying the entries in turn, which no file confirms).
+- A variant made for a constants count other than 768: read when the count is at most 4,096, refused above that.
 - Flag bits 5 to 7 of the compression: refused here; wt_blk reads the data as stored.
 - Texture names that are not UTF-8: replaced here; wt_blk refuses the whole pack.

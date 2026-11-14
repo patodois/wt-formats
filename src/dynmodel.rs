@@ -1463,10 +1463,16 @@ pub(crate) mod tests {
         let good = skinned_model();
         let section = good.len() - skins_section().len();
         // Two variants, a variant for too many constants, a gap after the entry
-        for (at, v) in [(section, 2), (section + 8, 5000), (section + 12, 4)] {
+        for (at, v) in [(section, 2), (section + 8, 5000), (section + 8, SKIN_CONSTANTS_LIMIT + 1), (section + 12, 4)] {
             let mut bad = good.clone();
             set32(&mut bad, at, v);
-            assert!(DynModel::parse(&bad).is_err(), "word at {at} = {v}");
+            assert!(matches!(DynModel::parse(&bad), Err(Error::Unsupported(_))), "word at {at} = {v}");
+        }
+        // The game's files say 768 constants; nothing is read with the number, and any up to the limit is taken
+        for constants in [0, 1024, SKIN_CONSTANTS_LIMIT] {
+            let mut other = good.clone();
+            set32(&mut other, section + 8, constants);
+            assert_eq!(DynModel::parse(&other).unwrap().lods[0].skins.len(), 1, "{constants} constants");
         }
         // A section that says it is longer or shorter than it is
         for total in [0, 1, 5000, u32::MAX] {

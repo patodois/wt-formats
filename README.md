@@ -11,23 +11,71 @@ wt-formats is a Rust library for game-asset tool developers that reads the Dagor
 It reads bytes you give it. It does not touch the game, ship any game data, or write anything. It does not panic
 on malformed input, and what it allocates is bounded as described under [Limits](#limits).
 
-```rust
+A model and its skeleton:
+
+```rust,no_run
 use wt_formats::{dynmodel::DynModel, geom_node_tree::GeomNodeTree, grp::{class_id, GrpPack}};
 
-let file = std::fs::read("usa_m4a1_76w_sherman.grp")?;
-let pack = GrpPack::parse(&file)?;
-let model = pack.find("m4a1_76w_sherman", class_id::DYN_MODEL).expect("a model");
-let model = DynModel::parse(pack.data(model))?;
-let skeleton = pack.find("m4a1_76w_sherman_skeleton", class_id::GEOM_NODE_TREE).expect("a skeleton");
-let skeleton = GeomNodeTree::parse(pack.data(skeleton))?;
-println!("{} LODs, {} nodes", model.lods.len(), skeleton.nodes.len());
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let file = std::fs::read("usa_m4a1_76w_sherman.grp")?;
+    let pack = GrpPack::parse(&file)?;
+    let model = pack.find("m4a1_76w_sherman", class_id::DYN_MODEL).expect("a model");
+    let model = DynModel::parse(pack.data(model))?;
+    let skeleton = pack.find("m4a1_76w_sherman_skeleton", class_id::GEOM_NODE_TREE).expect("a skeleton");
+    let skeleton = GeomNodeTree::parse(pack.data(skeleton))?;
+    println!("{} LODs, {} nodes", model.lods.len(), skeleton.nodes.len());
+    Ok(())
+}
 ```
+
+A texture, unpacked and as a PNG (the `png` feature):
+
+```rust,no_run
+use wt_formats::dxp::DxpPack;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let file = std::fs::read("abandoned.dxp.bin")?;
+    let pack = DxpPack::parse(&file)?;
+    let index = pack.entries.iter().position(|e| e.name == "af_cc_departments_low_tex_d*").expect("a texture");
+    let texture = pack.texture(index)?; // the surfaces, largest mip first as in a DDS file
+    println!("{} {}x{}, {} bytes", texture.header.format_name(), texture.width(), texture.height(), texture.data.len());
+    std::fs::write("af_cc_departments_low_tex_d.png", texture.to_png()?)?; // the top mip
+    Ok(())
+}
+```
+
+Both examples are compiled by `cargo test --features png`.
 
 The layouts are in [docs/FORMATS.md](docs/FORMATS.md), as facts (offsets, types, constants) with the bytes of the
 game files that show each.
 
 This is the reader that [wt-unpack](https://github.com/patodois/wt-unpack) uses. It is not a reader of vromfs
 archives or BLK files; wt-unpack has its own.
+
+## What it refuses
+
+The crate reads what the game's files hold and refuses the rest with an error instead of guessing. The counts are
+those of War Thunder 2.59.0.80; [docs/FORMATS.md](docs/FORMATS.md#not-seen-in-the-data) has the details.
+
+- **GRP packs**: every resource is found and handed out as bytes, but only two of the 17 classes are parsed, DynModel
+  and GeomNodeTree. Collision, placed objects, land classes and the rest are for the caller.
+- **DynModels**: a model that carries its own materials (7); a resource of the class whose lods dump is too short for
+  a position scale, which is not a vehicle model (157); vertex data packed with zlib or LZMA, and a vertex channel
+  type that is not one of the eleven in FORMATS.md (none); skinned meshes with more than one variant, with a gap
+  after the variant, or in the old skin format (none); buffers that would take more than 512 MiB once read.
+- **Materials** are not in a model. Elements name them by number, and the numbers refer to the vehicle's
+  `dynModelDesc.bin`, which this crate does not read. Of a skinned vertex, the first four bone influences are decoded.
+- **DXP packs and DDSx textures**: an entry that is only a label, a name without a texture
+  (28,595; `DdsxHeader::is_empty` tells); a texture stored as the difference to a paired base texture (375); array
+  textures, textures packed with zlib or 7-zip, compression values 5 to 7, and a texture that is both a cubemap
+  and a volume (none).
+- **RGBA and PNG**: only the top mip (the first face or slice) is converted, from DXT1, DXT3, DXT5, ATI1, ATI2, BC7
+  and the uncompressed formats A8R8G8B8, A8B8G8R8, L8, A8, R16F and A16B16G16R16F, up to 8192 by 8192 pixels.
+- **Packed data**: a block that unpacks to more than 256 MiB, and a zstd frame whose window is larger than the data
+  it may hold (see [Limits](#limits)).
+
+What is refused comes back as `Error::Unsupported` (packed data as `Error::Decompress`). A file that is cut or
+inconsistent is `Error::OutOfBounds` or `Error::Invalid`.
 
 ## Credit and provenance
 
@@ -62,7 +110,8 @@ meshoptimizer's index codec (MIT, Arseny Kapoulkine) is the format of `src/mesho
 ## How it was checked
 
 - **Unit tests** on synthetic inputs (`cargo test --features png`): every layout is built by hand, including the
-  failure cases (61 tests with the `png` feature, 55 without).
+  failure cases (76 tests with the `png` feature, 70 without, and the examples of this page and of the crate
+  documentation as doc tests).
 - **Hostile input tests** (`src/hostile.rs`): well-formed files with bytes changed, cut and replaced by extreme
   values, 20,000 per format by default (`WT_FORMATS_FUZZ_ITERATIONS` for more; 1,000,000 each were run, and with
   `WT_GAME_DIR` set also mutations of real tank models and skeletons). Parsing must not panic, and no single

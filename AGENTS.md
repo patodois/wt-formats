@@ -19,6 +19,8 @@ cargo test --release --no-default-features
 
 The MSRV job also runs `cargo test --release --all-features` with Rust 1.90.
 Tests compile the library and use synthetic inputs; optional real-install checks use `WT_GAME_DIR`.
+The README's Rust examples are doc tests when the `png` feature is on (`src/lib.rs` includes the file).
+The README quotes the number of tests under "How it was checked": update it when tests are added or removed.
 
 ## Code map
 
