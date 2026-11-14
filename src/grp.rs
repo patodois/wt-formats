@@ -10,7 +10,7 @@
 //! See `docs/FORMATS.md` for the layout.
 
 use crate::error::{Error, Result};
-use crate::reader::{check_table, NameBudget, Reader};
+use crate::reader::{check_table, table_reader, NameBudget, Reader};
 
 /// Class ids of the resources this crate or its users read.
 pub mod class_id {
@@ -66,7 +66,7 @@ impl<'a> GrpPack<'a> {
 
         let name_budget = NameBudget::new(file);
         let mut names = Vec::with_capacity(names_count);
-        let mut r = Reader::at(file, names_at)?;
+        let mut r = table_reader(file, names_at, names_count, 4)?;
         for _ in 0..names_count {
             // An offset with the top bit set marks "no name"
             let at = r.u32()? as i32;
@@ -78,7 +78,7 @@ impl<'a> GrpPack<'a> {
 
         let copy_budget = NameBudget::new(file);
         let mut starts = Vec::with_capacity(res_count);
-        let mut r = Reader::at(file, res_at)?;
+        let mut r = table_reader(file, res_at, res_count, 12)?;
         for _ in 0..res_count {
             let class_id = r.u32()?;
             let offset = r.size()?;
@@ -185,6 +185,23 @@ pub(crate) mod tests {
         let names_at = u32::from_le_bytes(file[0x10..0x14].try_into().unwrap()) as usize;
         put(&mut file, names_at, u32::MAX);
         assert_eq!(GrpPack::parse(&file).unwrap().resources[0].name, "");
+    }
+
+    #[test]
+    fn the_offset_of_an_empty_table_is_not_looked_at() {
+        // No names and no resources, the tables pointing past the end of the file
+        let mut file = pack(&[]);
+        put(&mut file, 0x10, u32::MAX);
+        put(&mut file, 0x20, u32::MAX);
+        assert!(GrpPack::parse(&file).unwrap().resources.is_empty());
+        // Names but no resources
+        let mut file = pack(&[("a", 1, b"x")]);
+        put(&mut file, 0x20, u32::MAX);
+        put(&mut file, 0x24, 0);
+        assert!(GrpPack::parse(&file).unwrap().resources.is_empty());
+        // A table with entries still has to lie in the file
+        put(&mut file, 0x24, 1);
+        assert!(GrpPack::parse(&file).is_err());
     }
 
     #[test]

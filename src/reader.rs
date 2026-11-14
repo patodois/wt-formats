@@ -113,6 +113,13 @@ pub(crate) fn check_table(buf: &[u8], ofs: usize, count: usize, size: usize) -> 
     }
 }
 
+/// A reader at the first of `count` records of `size` bytes that start at `ofs`, which are checked to lie
+/// inside `buf`. The offset of an empty table is not looked at, here either.
+pub(crate) fn table_reader(buf: &[u8], ofs: usize, count: usize, size: usize) -> Result<Reader<'_>> {
+    check_table(buf, ofs, count, size)?;
+    Reader::at(buf, if count == 0 { 0 } else { ofs })
+}
+
 /// Caps the bytes of names copied out of a buffer at the buffer's own size.
 ///
 /// A real file stores each name once and refers to it a few times. A hostile one can point every

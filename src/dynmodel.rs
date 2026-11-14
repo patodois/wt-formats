@@ -14,7 +14,7 @@
 use crate::block::{read_block, unpack_block};
 use crate::error::{Error, Result};
 use crate::meshopt::decode_index_sequence;
-use crate::reader::{check_table, NameBudget, Reader};
+use crate::reader::{check_table, table_reader, NameBudget, Reader};
 use crate::unpack;
 
 /// Vertex channel types (`VSDT_*`) and usages (`SCUSAGE_*`).
@@ -325,10 +325,9 @@ fn read_buffers_within(data: &[u8], payload_at: usize, budget: usize) -> Result<
         let wide = flags & INDEX_32 != 0 || (vertex_count > 65536 && flags & INDEX_16 == 0);
         let index_count = (w2 & 0x0FFF_FFFF) as usize / if wide { 4 } else { 2 };
 
-        check_table(data, decl_at, decl_count, 12)?;
+        let mut d = table_reader(data, decl_at, decl_count, 12)?;
         count_bytes(decl_count, size_of::<Channel>())?;
         let mut channels = Vec::with_capacity(decl_count);
-        let mut d = Reader::at(data, decl_at)?;
         let mut offset = 0;
         for _ in 0..decl_count {
             let ty = d.u32()? >> 16;
@@ -673,11 +672,10 @@ fn read_bones(dump: &[u8], node_name: &dyn Fn(usize) -> Result<String>) -> Resul
         let material = Reader::at(dump, materials_at + i * 8)?.size()?;
         let mut p = Reader::at(dump, palettes_at + i * 16)?;
         let (slots_at, slot_count) = (p.size()?, p.size()?);
-        check_table(dump, slots_at, slot_count, 2)?;
+        let mut slots = table_reader(dump, slots_at, slot_count, 2)?;
         palette_bytes = palette_bytes
             .checked_sub(slot_count * 2)
             .ok_or_else(|| invalid("the palettes add up to more than the dump they are stored in"))?;
-        let mut slots = Reader::at(dump, slots_at)?;
         let mut palette = Vec::with_capacity(slot_count);
         for _ in 0..slot_count {
             let bone = slots.u16()?;
@@ -1116,6 +1114,31 @@ pub(crate) mod tests {
     /// `read_buffers`, for the tests of other modules
     pub(crate) fn buffers(data: &[u8], payload_at: usize) -> Result<Vec<VData>> {
         read_buffers(data, payload_at)
+    }
+
+    #[test]
+    fn the_offset_of_an_empty_table_is_not_looked_at() {
+        // A buffer without vertices, indices or channels whose declaration points past the end of the data
+        let mut vd = vec![0u8; 24 + 32];
+        set32(&mut vd, 16, 24);
+        set32(&mut vd, 20, 1);
+        set32(&mut vd, 24 + 16, u32::MAX);
+        let buffers = read_buffers(&vd, 56).unwrap();
+        assert_eq!((buffers.len(), buffers[0].channels.len()), (1, 0));
+        // With a channel the declaration has to be there
+        set32(&mut vd, 24 + 20, 1);
+        assert!(read_buffers(&vd, 56).is_err());
+
+        // A skinned material with an empty palette (as every one in the game's files) that points past the dump
+        let node_name = |_: usize| Ok(String::from("bone"));
+        let mut d = shared_palette_dump(1, 0);
+        let palettes_at = d.len() - 16;
+        set32(&mut d, palettes_at, u32::MAX);
+        let (_, materials) = read_bones(&d, &node_name).unwrap();
+        assert_eq!(materials, [SkinMaterial { material: 0, palette: vec![] }]);
+        // With a slot the palette has to be there
+        set32(&mut d, palettes_at + 4, 1);
+        assert!(read_bones(&d, &node_name).is_err());
     }
 
     #[test]
