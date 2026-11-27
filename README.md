@@ -1,4 +1,4 @@
-# wt-formats
+<h1 align="center"><img src="docs/title.png" alt="wt-formats" width="419"></h1>
 
 wt-formats is a Rust library for game-asset tool developers that reads the Dagor Engine resource formats of [War Thunder](https://warthunder.com).
 
